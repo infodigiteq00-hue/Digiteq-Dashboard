@@ -1,7 +1,7 @@
 // Service worker: makes the dashboard installable, opens instantly, and shows push notifications.
 // App files are network-first (so updates land immediately) with a cached fallback. API calls are never cached.
-const CACHE = 'digiteq-v14';
-const SHELL = ['/', '/index.html', '/app.js', '/finance.js', '/bot.js', '/styles.css', '/manifest.webmanifest',
+const CACHE = 'digiteq-v15';
+const SHELL = ['/', '/index.html', '/app.js', '/finance.js', '/bot.js', '/calendar.js', '/styles.css', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/badge-96.png', '/icons/favicon-32.png', '/brand/logo-dark-bg.webp', '/brand/mark.svg'];
 
 self.addEventListener('install', (e) => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { localParts, nextHour, startOfToday, dueReminderSlot } from '../server/time.js';
+import { parseIcs, specialDays, googleOccasions } from '../server/occasions.js';
 
 const compiled = await build({
   stdin: {
@@ -29,7 +30,8 @@ const script = compiled.outputFiles[0].text;
 const opts = { modules: true, script, compatibilityDate: '2025-01-01', cf: false };
 const instances = [];
 const worker = (options) => {
-  const mf = new Miniflare(convertV4MiniflareOptions({ ...opts, ...options }));
+  // No festival feed unless a test asks for one (the mocked outbound services only expect push/WhatsApp).
+  const mf = new Miniflare(convertV4MiniflareOptions({ ...opts, ...options, bindings: { OCCASIONS_ICS_URL: '', ...options.bindings } }));
   instances.push(mf);
   return mf;
 };
@@ -420,6 +422,51 @@ try {
   assert.ok(moved.assignees.some((u) => u.id === person.id));
   assert.ok(moved.assignees.some((u) => u.id === other.id));
   assert.ok((await call(requestsWorker, 'GET', '/api/notifications', xt)).some((n) => n.type === 'assigned' && n.task_id === mt.id));
+
+  // Festival calendar: ICS parsing, built-in days, defaults, resync keeps choices, 7/3/0-day reminders.
+  const ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261031', 'UID:diwali@google.com', 'DESCRIPTION:Public holiday\\nlong',
+    ' er text', 'SUMMARY:Diwali/Deepavali', 'END:VEVENT', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261027', 'UID:holi@google.com', 'SUMMARY:Holi', 'END:VEVENT',
+    'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261024', 'UID:mesadi@google.com', 'SUMMARY:Mesadi', 'END:VEVENT',
+    'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261104', 'UID:eid@google.com', 'SUMMARY:Ramzan I', ' d (tentative)', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  assert.deepEqual(parseIcs(ics).map((e) => [e.title, e.date]), [['Diwali/Deepavali', '2026-10-31'], ['Holi', '2026-10-27'], ['Mesadi', '2026-10-24'], ['Ramzan Id', '2026-11-04']]);
+  const sd = Object.fromEntries(specialDays(2027).map((d) => [d.title, d.date]));
+  assert.equal(sd["Mother's Day"], '2027-05-09'); assert.equal(sd["Father's Day"], '2027-06-20'); assert.equal(sd['Friendship Day'], '2027-08-01');
+  assert.equal(sd["Engineers' Day"], '2027-09-15'); assert.equal(sd["International Men's Day"], '2027-11-19');
+  assert.equal(googleOccasions(parseIcs(ics), '2026-01-01', '2026-12-31').find((o) => o.title === 'Dhanteras').date, '2026-10-29');
+  const fsends = [];
+  const fest = worker({ d1Databases: ['DB'], bindings: { WAHA_URL: 'https://waha.example.test', CRON_SECRET: 'secret', TIMEZONE: 'Pacific/Kiritimati', OCCASIONS_ICS_URL: 'https://ics.example.test/india.ics' },
+    outboundService: async (request) => {
+      if (request.url.startsWith('https://ics.example.test/')) return new Response(ics, { status: 200 });
+      fsends.push(await request.json()); return new Response('{}', { status: 200 });
+    } });
+  const fo = await setup(fest), ft = fo.token;
+  await call(fest, 'POST', '/api/me/phone', ft, { phone: '919876500000' });
+  await call(fest, 'POST', '/api/occasions/sync', ft, {});
+  let cal = await call(fest, 'GET', '/api/occasions', ft);
+  const byTitle = (t) => cal.occasions.find((o) => o.title === t);
+  assert.equal(cal.companies.length, 11);
+  assert.equal(cal.companies[0].name, 'NAFTec');
+  assert.equal(byTitle('Diwali/Deepavali').enabled, true);
+  assert.equal(byTitle('Mesadi').enabled, false); // minor festivals start off
+  assert.equal(byTitle("Children's Day").date, '2026-11-14');
+  await call(fest, 'PATCH', `/api/occasions/${byTitle('Holi').id}`, ft, { enabled: false });
+  const custom = await call(fest, 'POST', '/api/occasions', ft, { title: 'Company anniversary', date: '2026-10-24' });
+  await call(fest, 'POST', `/api/occasions/${custom.id}/posts`, ft, { companies: cal.companies.map((c) => c.id), done: true });
+  await call(fest, 'DELETE', `/api/occasions/${byTitle('Diwali/Deepavali').id}`, ft, undefined, 403); // Google days are turned off, not deleted
+  await call(fest, 'POST', '/api/occasions/sync', ft, {});
+  cal = await call(fest, 'GET', '/api/occasions', ft);
+  assert.equal(byTitle('Holi').enabled, false); // resync keeps the user's choice
+  assert.equal(cal.occasions.find((o) => o.id === custom.id).done.length, 11);
+  await call(fest, 'POST', '/api/cron/hourly', null, {}, 200, { 'x-cron-key': 'secret' });
+  await call(fest, 'POST', '/api/cron/hourly', null, {}, 200, { 'x-cron-key': 'secret' });
+  const occ = (await call(fest, 'GET', '/api/notifications', ft)).filter((n) => n.type === 'occasion');
+  // Only Diwali (7 days away): Holi is off, Mesadi is off, the anniversary is fully ticked; the second run sends nothing new.
+  assert.deepEqual(occ.map((n) => n.title), ['Diwali/Deepavali is in 7 days: 11 posts pending']);
+  assert.ok(fsends.some((x) => x.text?.includes('Diwali/Deepavali is in 7 days') && x.text.includes('NAFTec')));
+  await call(fest, 'POST', '/api/post-companies', ft, { name: 'naftec' }, 400);
+  // A real year has 100+ days; listing them must stay under D1's 100-variable limit.
+  for (let i = 0; i < 70; i++) await call(fest, 'POST', '/api/occasions', ft, { title: `Day ${i}`, date: `2027-0${1 + (i % 9)}-1${i % 9}` });
+  assert.ok((await call(fest, 'GET', '/api/occasions', ft)).occasions.length > 100);
 
   // Date boundaries, fractional UTC offsets, and daylight-saving transitions.
   for (const [zone, input, midnight, next] of [

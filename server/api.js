@@ -2,6 +2,7 @@
 import { generateVapid, sendPush } from './push.js';
 import { localParts, startOfToday, nextHour, dueReminderSlot } from './time.js';
 import { FINANCE_SCHEMA, registerFinance } from './finance.js';
+import { OCCASIONS_SCHEMA, registerOccasions } from './occasions.js';
 import { BOT_SCHEMA, registerBot } from './bot.js';
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS users (
@@ -92,6 +93,7 @@ CREATE INDEX IF NOT EXISTS password_resets_user ON password_resets(user_id, crea
 `
   .concat(FINANCE_SCHEMA)
   .concat(BOT_SCHEMA)
+  .concat(OCCASIONS_SCHEMA)
   .split(';')
   .map((sql) => sql.trim())
   .filter(Boolean);
@@ -1590,6 +1592,9 @@ function createApi(context) {
     route, all, get, run, stmt, batch, DB, fail, files, str, now, isOwner, ownerIds, notify, broadcast, TIMEZONE, localParts,
     currency: env.CURRENCY || 'INR',
   });
+  const { syncOccasions, runOccasionReminders } = registerOccasions({
+    route, all, get, run, stmt, batch, fail, str, now, isAdmin, adminIds, notify, broadcast, TIMEZONE, localParts, env,
+  });
 
   // Lets the WhatsApp bot act as a real user through the normal routes (same permissions, notifications, validation).
   async function internal(method, path, actor, body = {}) {
@@ -1663,6 +1668,8 @@ function createApi(context) {
         fail(403, 'Invalid cron secret');
       await runHourly();
       await runRequestReminders();
+      await syncOccasions();
+      await runOccasionReminders();
       await bot.flush();
       return { ok: true };
     },
@@ -1673,6 +1680,7 @@ function createApi(context) {
       lastHourlyCheck = Date.now();
       background(runHourly());
       background(runRequestReminders());
+      background(syncOccasions().then(runOccasionReminders));
     }
     if (Date.now() - lastBotFlush >= 30000) {
       lastBotFlush = Date.now();

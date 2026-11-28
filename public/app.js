@@ -1,6 +1,7 @@
 // Digiteq Dashboard front-end. Plain JS, no build step. Works as a website, an installed PC app and a phone app.
 import { registerFinance, clientFinanceTab, financeBanner, dropDeal } from './finance.js';
 import { registerBotUI } from './bot.js';
+import { registerCalendar } from './calendar.js';
 
 // ------------------------------------------------------------------ state & storage
 const store = {
@@ -841,7 +842,7 @@ VIEWS.team = {
   },
 };
 
-const NOTIF_ICON = { completed: ['check', 'var(--green)', 'var(--green-soft)'], assigned: ['briefcase', 'var(--primary-text)', 'var(--primary-soft)'], self_added: ['plus', 'var(--blue)', 'var(--blue-soft)'], updated: ['edit', 'var(--amber)', 'var(--amber-soft)'], reopened: ['undo', 'var(--amber)', 'var(--amber-soft)'], digest: ['pulse', 'var(--blue)', 'var(--blue-soft)'], reminder: ['clock', 'var(--amber)', 'var(--amber-soft)'], payment: ['check', 'var(--green)', 'var(--green-soft)'], finance: ['inbox', 'var(--red)', 'var(--red-soft)'], reset_request: ['key', 'var(--amber)', 'var(--amber-soft)'], bot: ['msg', 'var(--green)', 'var(--green-soft)'] };
+const NOTIF_ICON = { completed: ['check', 'var(--green)', 'var(--green-soft)'], assigned: ['briefcase', 'var(--primary-text)', 'var(--primary-soft)'], self_added: ['plus', 'var(--blue)', 'var(--blue-soft)'], updated: ['edit', 'var(--amber)', 'var(--amber-soft)'], reopened: ['undo', 'var(--amber)', 'var(--amber-soft)'], digest: ['pulse', 'var(--blue)', 'var(--blue-soft)'], reminder: ['clock', 'var(--amber)', 'var(--amber-soft)'], payment: ['check', 'var(--green)', 'var(--green-soft)'], finance: ['inbox', 'var(--red)', 'var(--red-soft)'], reset_request: ['key', 'var(--amber)', 'var(--amber-soft)'], bot: ['msg', 'var(--green)', 'var(--green-soft)'], occasion: ['calendar', 'var(--amber)', 'var(--amber-soft)'] };
 VIEWS.notifications = {
   title: () => 'Notifications', sub: (list) => `${list.filter((n) => !n.is_read).length} unread`,
   action: (list) => (list?.some((n) => !n.is_read) ? { label: 'Mark all read', act: 'readAll', plain: true } : null),
@@ -882,6 +883,7 @@ VIEWS.settings = {
       <div class="settings-grid section">
         ${card('sun', 'Appearance', 'Choose how the app looks on this device.', `<div class="seg">
           ${[['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['auto', 'Auto', 'auto']].map(([k, l, i]) => `<button class="${theme === k ? 'on' : ''}" data-act="theme" data-v="${k}">${ic(i)}${l}</button>`).join('')}</div>`)}
+        <div class="hide-desktop">${card('calendar', 'Festival calendar', 'Festivals and special days, and which company posts are done.', `<button class="btn sm" data-act="nav" data-to="calendar">${ic('calendar')} Open calendar</button>`)}</div>
         ${card('monitor', 'Install the app', 'Own icon and window on PC and phone. Updates itself.', install)}
         ${card('bell', 'Notifications', perm === 'granted' ? (S.pushOn ? 'On — alerts arrive even when the app is closed.' : 'On — alerts show while the app is open.')
     : perm === 'denied' ? 'Blocked. Allow notifications for this site in your browser or phone settings.'
@@ -916,6 +918,11 @@ function parseRoute() {
 let viewSeq = 0, current = null;
 async function renderView(soft = false) {
   const r = parseRoute();
+  if (r.name === 'calendar' && r.id) { // festival reminder → open that day's checklist
+    history.replaceState(null, '', '#/calendar');
+    calendar.openOccasion(r.id);
+    return renderView();
+  }
   if (r.name === 'task' || r.name === 'notes') { // deep links from notifications / app shortcuts
     history.replaceState(null, '', `#/${defaultRoute()}`);
     if (r.name === 'task') openTask(r.id); else openNotes();
@@ -996,8 +1003,8 @@ function updateBadges() {
 function mountShell() {
   const admin = isAdmin();
   const main = admin
-    ? [['home', 'Overview', 'home'], ['clients', 'Clients', 'briefcase'], ['tasks', 'Tasks', 'tasks'], ['boards', 'Team boards', 'board'], ['updates', 'Updates', 'pulse'], ['team', 'Team', 'users']]
-    : [['tasks', 'My tasks', 'tasks'], ['boards', 'Team boards', 'board'], ['updates', 'Updates', 'pulse'], ['clients', 'Clients', 'briefcase']];
+    ? [['home', 'Overview', 'home'], ['clients', 'Clients', 'briefcase'], ['tasks', 'Tasks', 'tasks'], ['boards', 'Team boards', 'board'], ['calendar', 'Festival calendar', 'calendar'], ['updates', 'Updates', 'pulse'], ['team', 'Team', 'users']]
+    : [['tasks', 'My tasks', 'tasks'], ['boards', 'Team boards', 'board'], ['calendar', 'Festival calendar', 'calendar'], ['updates', 'Updates', 'pulse'], ['clients', 'Clients', 'briefcase']];
   const owner = isOwner();
   const money = [['finance', 'Money overview', 'spark'], ['receivables', 'Receivables', 'inbox'], ['commercials', 'Commercials', 'file'], ['pipeline', 'Opportunities', 'arrow'], ['bot', 'WhatsApp bot', 'msg']];
   const tabs = owner
@@ -1525,6 +1532,7 @@ const ACT = {
     else if (el.dataset.type === 'finance' && isOwner()) go('finance');
     else if (el.dataset.type === 'reset_request' && isAdmin()) go('team');
     else if (el.dataset.type === 'bot') go('settings');
+    else if (el.dataset.type === 'occasion') go('calendar');
   },
   async readAll() { await api('POST', '/api/notifications/read', {}); scheduleRefresh(); },
   enablePush: () => enablePush(),
@@ -1843,7 +1851,10 @@ document.addEventListener('input', (e) => {
   if (el) INPUT[el.dataset.onInput]?.(el);
   if (e.target.matches('[data-act-input="clientNamePreview"]')) { const m = modalOf(e.target); if (m) refreshLogoPreview(m); }
 });
-document.addEventListener('change', (e) => { const el = e.target.closest('[data-on-change]'); if (el) CHANGE[el.dataset.onChange]?.(el); });
+document.addEventListener('change', async (e) => {
+  const el = e.target.closest('[data-on-change]');
+  if (el) try { await CHANGE[el.dataset.onChange]?.(el); } catch (err) { toast(err.message, 'bad'); }
+});
 document.addEventListener('submit', async (e) => {
   const f = e.target.closest('[data-submit]');
   if (!f) return;
@@ -1884,7 +1895,7 @@ async function refreshAll() {
 }
 function showNewNotification(n) {
   ding();
-  toast(n.body, n.type === 'completed' ? 'ok' : '', { title: n.title, ms: 7000, onClick: () => n.task_id && openTask(n.task_id) });
+  toast(n.body, n.type === 'completed' ? 'ok' : '', { title: n.title, ms: 7000, onClick: () => (n.type === 'occasion' ? go('calendar') : n.task_id && openTask(n.task_id)) });
   if (document.hidden && !S.pushOn && 'Notification' in window && Notification.permission === 'granted') {
     navigator.serviceWorker?.ready.then((reg) => reg.showNotification(n.title, {
       body: n.body, icon: '/icons/icon-192.png', badge: '/icons/badge-96.png', tag: `n${n.id}`,
@@ -2126,4 +2137,5 @@ registerFinance({
   scheduleRefresh, openModal, closeModalObj, modalOf, isMobile, cur: () => current,
 });
 registerBotUI({ S, VIEWS, ACT, SUBMIT, api, toast, esc, ic, empty, plural, timeAgo, scheduleRefresh, cur: () => current });
+const calendar = registerCalendar({ S, VIEWS, ACT, SUBMIT, CHANGE, api, toast, esc, ic, empty, plural, ask, paint, scheduleRefresh, openModal, closeModalObj, modalOf, isAdmin, cur: () => current });
 boot();

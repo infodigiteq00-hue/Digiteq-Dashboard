@@ -1668,8 +1668,7 @@ function createApi(context) {
         fail(403, 'Invalid cron secret');
       await runHourly();
       await runRequestReminders();
-      await syncOccasions();
-      await runOccasionReminders();
+      await syncOccasions().then(runOccasionReminders).catch((err) => console.error('Festival calendar failed', err));
       await bot.flush();
       return { ok: true };
     },

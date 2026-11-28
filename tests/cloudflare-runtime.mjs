@@ -424,11 +424,12 @@ try {
   assert.ok((await call(requestsWorker, 'GET', '/api/notifications', xt)).some((n) => n.type === 'assigned' && n.task_id === mt.id));
 
   // Festival calendar: ICS parsing, built-in days, defaults, resync keeps choices, 7/3/0-day reminders.
-  const ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261031', 'UID:diwali@google.com', 'DESCRIPTION:Public holiday\\nlong',
+  let ics = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261031', 'UID:diwali@google.com', 'DESCRIPTION:Public holiday\\nlong',
     ' er text', 'SUMMARY:Diwali/Deepavali', 'END:VEVENT', 'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261027', 'UID:holi@google.com', 'SUMMARY:Holi', 'END:VEVENT',
     'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261024', 'UID:mesadi@google.com', 'SUMMARY:Mesadi', 'END:VEVENT',
-    'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261104', 'UID:eid@google.com', 'SUMMARY:Ramzan I', ' d (tentative)', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
-  assert.deepEqual(parseIcs(ics).map((e) => [e.title, e.date]), [['Diwali/Deepavali', '2026-10-31'], ['Holi', '2026-10-27'], ['Mesadi', '2026-10-24'], ['Ramzan Id', '2026-11-04']]);
+    'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261104', 'UID:eid@google.com', 'SUMMARY:Ramzan I', ' d (tentative)', 'END:VEVENT',
+    'BEGIN:VEVENT', 'DTSTART;VALUE=DATE:20261027', 'UID:navratri@google.com', 'SUMMARY:First Day of Sharad Navratri', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  assert.deepEqual(parseIcs(ics).map((e) => [e.title, e.date]).slice(0, 4), [['Diwali/Deepavali', '2026-10-31'], ['Holi', '2026-10-27'], ['Mesadi', '2026-10-24'], ['Ramzan Id', '2026-11-04']]);
   const sd = Object.fromEntries(specialDays(2027).map((d) => [d.title, d.date]));
   assert.equal(sd["Mother's Day"], '2027-05-09'); assert.equal(sd["Father's Day"], '2027-06-20'); assert.equal(sd['Friendship Day'], '2027-08-01');
   assert.equal(sd["Engineers' Day"], '2027-09-15'); assert.equal(sd["International Men's Day"], '2027-11-19');
@@ -452,16 +453,25 @@ try {
   await call(fest, 'PATCH', `/api/occasions/${byTitle('Holi').id}`, ft, { enabled: false });
   const custom = await call(fest, 'POST', '/api/occasions', ft, { title: 'Company anniversary', date: '2026-10-24' });
   await call(fest, 'POST', `/api/occasions/${custom.id}/posts`, ft, { companies: cal.companies.map((c) => c.id), done: true });
+  // Mesadi (today) switched on with 10 of 11 posts done → "today" reminder naming only Subhashri.
+  await call(fest, 'PATCH', `/api/occasions/${byTitle('Mesadi').id}`, ft, { enabled: true });
+  await call(fest, 'POST', `/api/occasions/${byTitle('Mesadi').id}/posts`, ft, { companies: cal.companies.slice(0, 10).map((c) => c.id), done: true });
+  // Eid moves to a new date with a new UID: one Eid row remains and keeps its ticks.
+  await call(fest, 'POST', `/api/occasions/${byTitle('Ramzan Id').id}/posts`, ft, { companies: [cal.companies[0].id], done: true });
+  ics = ics.replace('DTSTART;VALUE=DATE:20261104\r\nUID:eid@google.com', 'DTSTART;VALUE=DATE:20261105\r\nUID:eid-moved@google.com');
   await call(fest, 'DELETE', `/api/occasions/${byTitle('Diwali/Deepavali').id}`, ft, undefined, 403); // Google days are turned off, not deleted
   await call(fest, 'POST', '/api/occasions/sync', ft, {});
   cal = await call(fest, 'GET', '/api/occasions', ft);
   assert.equal(byTitle('Holi').enabled, false); // resync keeps the user's choice
+  const eids = cal.occasions.filter((o) => o.title === 'Ramzan Id');
+  assert.deepEqual(eids.map((o) => [o.date, o.done.length]), [['2026-11-05', 1]]);
   assert.equal(cal.occasions.find((o) => o.id === custom.id).done.length, 11);
   await call(fest, 'POST', '/api/cron/hourly', null, {}, 200, { 'x-cron-key': 'secret' });
   await call(fest, 'POST', '/api/cron/hourly', null, {}, 200, { 'x-cron-key': 'secret' });
   const occ = (await call(fest, 'GET', '/api/notifications', ft)).filter((n) => n.type === 'occasion');
-  // Only Diwali (7 days away): Holi is off, Mesadi is off, the anniversary is fully ticked; the second run sends nothing new.
-  assert.deepEqual(occ.map((n) => n.title), ['Diwali/Deepavali is in 7 days: 11 posts pending']);
+  // Today, 3 and 7 days: Holi is off, the anniversary is fully ticked; the second run sends nothing new.
+  assert.deepEqual(occ.map((n) => n.title).sort(), ['Diwali/Deepavali is in 7 days: 11 posts pending', 'First Day of Sharad Navratri is in 3 days: 11 posts pending', 'Mesadi is today: 1 post pending']);
+  assert.equal(occ.find((n) => n.title.startsWith('Mesadi')).body, 'Pending: Subhashri');
   assert.ok(fsends.some((x) => x.text?.includes('Diwali/Deepavali is in 7 days') && x.text.includes('NAFTec')));
   await call(fest, 'POST', '/api/post-companies', ft, { name: 'naftec' }, 400);
   // A real year has 100+ days; listing them must stay under D1's 100-variable limit.

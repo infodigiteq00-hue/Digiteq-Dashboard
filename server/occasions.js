@@ -113,6 +113,22 @@ export function registerOccasions(h) {
         o.uid, o.uid.split(':')[0], o.title, o.date, o.enabled ? 1 : 0, t,
       )));
   }
+  // Google gives a moved event (e.g. a tentative Eid) a new UID. Days that left the feed are removed; when the same
+  // festival now sits within 5 days, its on/off choice and ticks move to the new date first.
+  async function prune(list, from, to) {
+    const keep = new Set(list.map((o) => o.uid));
+    const rows = await all("SELECT * FROM occasions WHERE source = 'google' AND date >= ? AND date <= ?", from, to);
+    const stale = rows.filter((o) => !keep.has(o.uid));
+    if (!stale.length || list.length < (rows.length - stale.length) / 2) return; // a truncated feed must not wipe the calendar
+    for (const o of stale) {
+      const moved = rows.find((n) => keep.has(n.uid) && n.title === o.title && Math.abs(daysBetween(o.date, n.date)) <= 5);
+      await batch([
+        ...(moved ? [stmt('UPDATE occasions SET enabled = ? WHERE id = ?', o.enabled, moved.id),
+          stmt('INSERT OR IGNORE INTO occasion_posts (occasion_id, company_id, done_by, done_at) SELECT ?, company_id, done_by, done_at FROM occasion_posts WHERE occasion_id = ?', moved.id, o.id)] : []),
+        stmt('DELETE FROM occasions WHERE id = ?', o.id),
+      ]);
+    }
+  }
   // Once a day: built-in days for this year and next, then Google's feed (set OCCASIONS_ICS_URL="" to skip it).
   async function syncOccasions(force = false) {
     const day = today();
@@ -124,7 +140,9 @@ export function registerOccasions(h) {
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await upsert(googleOccasions(parseIcs(await res.text()), from, to));
+      const list = googleOccasions(parseIcs(await res.text()), from, to);
+      await upsert(list);
+      await prune(list, from, to);
     } catch (err) {
       console.error('Festival calendar sync failed', err);
       if (!force) await run("DELETE FROM meta WHERE key = 'last_occasion_sync'"); // retry on the next tick
